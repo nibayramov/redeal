@@ -2,6 +2,11 @@ import { state } from "@/core/state";
 import { getBooleanFilters, getNumericFilters } from "./constants";
 import { syncDiscountThresholdUI } from "./filters";
 import type { SearchUI } from "./types";
+import {
+	COMPACT_PARAM,
+	encodeFilterParams,
+	readUrlSearchParams,
+} from "./url-codec";
 
 const FILTER_STORAGE_KEY = "re-filters";
 
@@ -29,6 +34,7 @@ function hasFilterParams(params: URLSearchParams): boolean {
 	if (
 		params.has("location") ||
 		params.has("threshold") ||
+		params.has("sort") ||
 		params.has("category") ||
 		params.has("listingType") ||
 		params.has("hasActiveMortgage") ||
@@ -77,7 +83,7 @@ export function resetGatedFiltersToDefault(ui: SearchUI): void {
 }
 
 export function restorePublicFiltersFromUrl(ui: SearchUI): void {
-	const urlParams = new URLSearchParams(window.location.search);
+	const urlParams = readUrlSearchParams(window.location.search);
 
 	const threshold = urlParams.get("threshold");
 	if (threshold !== null && /^\d+$/.test(threshold)) {
@@ -112,9 +118,9 @@ export function syncPublicFiltersToUrl(
 	if (threshold !== 10) {
 		params.set("threshold", String(threshold));
 	}
-	const search = params.toString();
-	const url = search
-		? `${window.location.pathname}?${search}`
+	const token = encodeFilterParams(params);
+	const url = token
+		? `${window.location.pathname}?${COMPACT_PARAM}=${token}`
 		: window.location.pathname;
 	window.history.replaceState(null, "", url);
 }
@@ -195,13 +201,9 @@ export function saveFiltersToStorage(ui: SearchUI): void {
  * Persists the current filter state to the URL.
  */
 export function syncStateToUrl(params: URLSearchParams): void {
-	const persistParams = new URLSearchParams(params);
-	persistParams.delete("limit");
-	persistParams.delete("offset");
-
-	const search = persistParams.toString();
-	const url = search
-		? `${window.location.pathname}?${search}`
+	const token = encodeFilterParams(params);
+	const url = token
+		? `${window.location.pathname}?${COMPACT_PARAM}=${token}`
 		: window.location.pathname;
 
 	window.history.replaceState(null, "", url);
@@ -211,7 +213,7 @@ export function syncStateToUrl(params: URLSearchParams): void {
  * Restores the UI state from URL parameters.
  */
 export function restoreStateFromUrl(ui: SearchUI): void {
-	const urlParams = new URLSearchParams(window.location.search);
+	const urlParams = readUrlSearchParams(window.location.search);
 	if (!hasFilterParams(urlParams)) {
 		restoreFromStorage(ui);
 		return;

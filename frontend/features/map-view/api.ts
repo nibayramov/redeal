@@ -2,6 +2,7 @@ import { state as globalState } from "@/core/state";
 import type { MapPin } from "@/core/types";
 import { toast } from "@/core/utils";
 import { isUserAuthenticated, openLoginModal } from "@/features/auth/api";
+import { readUrlSearchParams } from "@/features/search/url-codec";
 import type { MapViewState } from "./types";
 
 /**
@@ -11,7 +12,7 @@ export async function fetchMapPins(
 	state: MapViewState,
 ): Promise<MapPin[] | null> {
 	const params = isUserAuthenticated()
-		? new URLSearchParams(window.location.search)
+		? readUrlSearchParams(window.location.search)
 		: new URLSearchParams({
 				location: globalState.getFilters().location || "__all__",
 				threshold: String(globalState.getFilters().threshold ?? 10),

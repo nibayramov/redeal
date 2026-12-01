@@ -224,3 +224,88 @@ test("trend failure leaves search results usable", async ({ page }) => {
 	await expect(page.getByText("₼ 2,000/m²")).toHaveCount(0);
 	await expect(page.locator(".product-card")).toHaveCount(1);
 });
+
+test("compact URL encodes filters, survives reload without localStorage, and accepts legacy URLs", async ({
+	page,
+}) => {
+	const searchUrls: string[] = [];
+	await page.unroute("**/api/deals/locations");
+	await page.route("**/api/deals/locations", async (route) => {
+		await route.fulfill({
+			json: { data: ["baki/yasamal", "baki/nizami-metrosu"] },
+		});
+	});
+	await page.unroute("**/api/deals/undervalued**");
+	await page.route("**/api/deals/undervalued**", async (route) => {
+		searchUrls.push(route.request().url());
+		await route.fulfill({
+			json: {
+				location: "__all__",
+				threshold_pct: 1,
+				limit: 200,
+				offset: 0,
+				count: 1,
+				total: 1,
+				data: [deal],
+			},
+		});
+	});
+
+	await page.goto("/");
+	await expect(page.locator(".product-card")).toHaveCount(1);
+
+	await page.getByRole("combobox", { name: "Location" }).click();
+	await page.getByRole("option", { name: "baki/nizami-metrosu" }).click();
+	await page.locator("#discount-threshold").fill("1");
+	await page.getByRole("button", { name: /advanced filters/i }).click();
+	await page.locator("#maxPrice").fill("300000");
+	await page.locator("#minArea").fill("50");
+	await page.locator("#maxArea").fill("100");
+	await page.locator("#minRooms").fill("2");
+	await page.getByText("Not last floor").click();
+	await page.getByLabel("Sort by").selectOption("price-asc");
+
+	await expect
+		.poll(() => {
+			const u = new URL(page.url());
+			return u.searchParams.get("f") ?? "";
+		})
+		.not.toBe("");
+
+	const compactUrl = new URL(page.url());
+	expect(compactUrl.searchParams.has("maxPrice")).toBe(false);
+	expect(compactUrl.searchParams.has("notLastFloor")).toBe(false);
+	expect(compactUrl.searchParams.get("f")?.length ?? 99).toBeLessThanOrEqual(
+		26,
+	);
+
+	// Clear localStorage to prove reload restores purely from ?f=...
+	await page.evaluate(() => localStorage.clear());
+	searchUrls.length = 0;
+
+	await page.reload();
+	await expect(page.locator(".product-card")).toHaveCount(1);
+	await expect(page.locator("#maxPrice")).toHaveValue("300000");
+	await expect(page.locator("#minArea")).toHaveValue("50");
+	await expect(page.locator("#maxArea")).toHaveValue("100");
+	await expect(page.locator("#minRooms")).toHaveValue("2");
+	await expect(page.locator("#notLastFloor")).toBeChecked();
+	await expect(page.getByLabel("Sort by")).toHaveValue("price-asc");
+	await expect(page.locator("#discount-threshold")).toHaveValue("1");
+
+	await expect.poll(() => searchUrls.length).toBeGreaterThan(0);
+	const reloadApiParams = new URL(searchUrls[0] ?? "").searchParams;
+	expect(reloadApiParams.get("location")).toBe("baki/nizami-metrosu");
+	expect(reloadApiParams.get("maxPrice")).toBe("300000");
+	expect(reloadApiParams.get("notLastFloor")).toBe("true");
+	expect(reloadApiParams.get("sort")).toBe("price-asc");
+
+	// Legacy query URL still restores filters and rewrites address bar to ?f=...
+	await page.evaluate(() => localStorage.clear());
+	await page.goto("/?location=baki/yasamal&maxPrice=300000&notLastFloor=true");
+	await expect(page.locator(".product-card")).toHaveCount(1);
+	await expect(page.locator("#maxPrice")).toHaveValue("300000");
+	await expect(page.locator("#notLastFloor")).toBeChecked();
+	await expect.poll(() => new URL(page.url()).searchParams.has("f")).toBe(true);
+	expect(new URL(page.url()).searchParams.has("maxPrice")).toBe(false);
+});

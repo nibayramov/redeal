@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { encodeFilterParams } from "../../frontend/features/search/url-codec";
 import { deal, heatmapData, trendData } from "./fixtures";
 
 async function mockGuestApi(
@@ -166,6 +167,34 @@ test("guest landing on a location+filter URL loads that location preview and pro
 	).toBeVisible();
 
 	// Background request kept the public location but stripped gated minPrice
+	expect(searchUrls).toHaveLength(1);
+	expect(new URL(searchUrls[0] ?? "").searchParams.get("location")).toBe(
+		"baki/yasamal",
+	);
+	expect(new URL(searchUrls[0] ?? "").searchParams.get("minPrice")).toBeNull();
+});
+
+test("guest landing on compact ?f= URL with location+filter loads location preview and prompts login with compact returnTo", async ({
+	page,
+}) => {
+	const searchUrls: string[] = [];
+	await mockGuestApi(page, { total: 120, searchUrls });
+
+	const token = encodeFilterParams(
+		new URLSearchParams({ location: "baki/yasamal", minPrice: "50000" }),
+	);
+	await page.goto(`/?f=${token}`);
+
+	await expect(page.locator(".product-card")).toHaveCount(1);
+	const loginModal = page.locator("#login-required-modal");
+	await expect(loginModal).toBeVisible();
+	const expectedReturnTo = encodeURIComponent(`/?f=${token}`);
+	await expect(
+		loginModal.locator(
+			`a[href="/api/auth/google?returnTo=${expectedReturnTo}"]`,
+		),
+	).toBeVisible();
+
 	expect(searchUrls).toHaveLength(1);
 	expect(new URL(searchUrls[0] ?? "").searchParams.get("location")).toBe(
 		"baki/yasamal",

@@ -9,6 +9,7 @@ import {
 	getPreloadedTrendData,
 	preloadInitialSearch,
 } from "@/features/search/preload";
+import { readUrlSearchParams } from "@/features/search/url-codec";
 import { Icons } from "@/ui/icons";
 import { initTooltip } from "@/ui/tooltip";
 
@@ -40,7 +41,7 @@ if (window.location.pathname === "/login") {
 	const trendArea = html`<section></section>`;
 	const productsArea = html`<main id="products-area"></main>`;
 
-	const initialLoc = new URLSearchParams(window.location.search).get(
+	const initialLoc = readUrlSearchParams(window.location.search).get(
 		"location",
 	);
 	const hasPreloadedTrend =

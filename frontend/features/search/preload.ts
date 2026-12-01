@@ -1,3 +1,5 @@
+import { readUrlSearchParams } from "./url-codec";
+
 const DEFAULT_DEALS_URL =
 	"/api/deals/undervalued?location=__all__&threshold=10&limit=50&offset=0&sort=disc&listingType=sale";
 const LOCATIONS_URL = "/api/deals/locations";
@@ -21,7 +23,7 @@ export function preloadInitialSearch(): Promise<void> {
 		preloadedLocations = fetch(LOCATIONS_URL);
 	}
 
-	const params = new URLSearchParams(window.location.search);
+	const params = readUrlSearchParams(window.location.search);
 	const loc = params.get("location");
 	if (loc && loc !== "__all__" && !loc.includes(",") && !preloadedTrend) {
 		const entry: PreloadedTrendEntry = {

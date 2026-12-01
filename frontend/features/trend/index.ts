@@ -3,6 +3,7 @@ import { t } from "@/core/i18n";
 import { state as globalState } from "@/core/state";
 import { fmt, frag, hide, makeEventManager, show } from "@/core/utils";
 import { getPreloadedTrendData } from "@/features/search/preload";
+import { readUrlSearchParams } from "@/features/search/url-codec";
 import { fetchTrendData } from "./api";
 import { dfmt, renderTrendChart } from "./chart";
 import type { TrendState, TrendUI } from "./types";
@@ -106,7 +107,7 @@ export function initTrend(container: HTMLElement): () => void {
 	}
 
 	// Render preloaded trend synchronously before initial paint if URL has a single location
-	const initialLoc = new URLSearchParams(window.location.search).get(
+	const initialLoc = readUrlSearchParams(window.location.search).get(
 		"location",
 	);
 	if (initialLoc && initialLoc !== "__all__" && !initialLoc.includes(",")) {

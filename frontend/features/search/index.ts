@@ -26,6 +26,7 @@ import {
 	syncPublicFiltersToUrl,
 	syncStateToUrl,
 } from "./url";
+import { readUrlSearchParams } from "./url-codec";
 
 export function initSearch(container: HTMLElement): () => void {
 	const globalElements = {
@@ -414,7 +415,7 @@ export function initSearch(container: HTMLElement): () => void {
 		},
 	);
 
-	const initialUrlParams = new URLSearchParams(window.location.search);
+	const initialUrlParams = readUrlSearchParams(window.location.search);
 	const guestLandedWithFilters =
 		!isUserAuthenticated() && hasNonDefaultUrlFilters(initialUrlParams);
 	const intendedReturnTo = guestLandedWithFilters
