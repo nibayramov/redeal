@@ -19,6 +19,7 @@
 		"db:scrape": "bun scripts/scrape-to-db.ts",
 		"db:normalize-categories": "bun scripts/normalize-property-categories.ts",
 		"update:active-mortgages": "bun scripts/update-active-mortgages.ts",
+		"sync:locations": "bun scripts/sync-location-dict.ts",
 		"verify": "bun run typecheck && bun test && bun run test:e2e",
 		"verify:db": "bun scripts/verify-db.ts",
 		"audit:har": "./scripts/record-har.sh",

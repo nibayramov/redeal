@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { KNOWN_LOCATIONS } from "../frontend/features/search/location-dict";
 import {
 	COMPACT_PARAM,
 	decodeCompactToken,
@@ -240,5 +241,71 @@ describe("url-codec", () => {
 		expect(fromLegacy.get("location")).toBe("baki/yasamal");
 		expect(fromLegacy.get("minPrice")).toBe("50000");
 		expect(fromLegacy.get("notLastFloor")).toBe("true");
+	});
+
+	test("v2 compresses 4 known locations from 60 chars to <= 22 chars without leaking slug text", () => {
+		const params = new URLSearchParams({
+			location:
+				"baki/genclik,baki/nerimanov,baki/28-may,baki/neriman-nerimanov",
+			threshold: "1",
+			maxPrice: "300000",
+			minArea: "50",
+			maxArea: "100",
+			minRooms: "2",
+			notLastFloor: "true",
+		});
+
+		const token = encodeFilterParams(params);
+		expect(token).toMatch(/^[A-Za-z0-9_-]+$/);
+		expect(token.length).toBeLessThanOrEqual(22);
+		expect(token).not.toContain("NERIMANOV");
+
+		const decoded = decodeCompactToken(token);
+		expect(decoded).not.toBeNull();
+		expect(decoded?.get("location")).toBe(
+			"baki/genclik,baki/nerimanov,baki/28-may,baki/neriman-nerimanov",
+		);
+		expect(decoded?.get("threshold")).toBe("1");
+		expect(decoded?.get("maxPrice")).toBe("300000");
+		expect(decoded?.get("minArea")).toBe("50");
+		expect(decoded?.get("maxArea")).toBe("100");
+		expect(decoded?.get("minRooms")).toBe("2");
+		expect(decoded?.get("notLastFloor")).toBe("true");
+	});
+
+	test("remains backwards-compatible with v1 tokens", () => {
+		const v1Token =
+			"O0CQ4whoRZBSJNERIMANOVQzkUhgDCRNERIMANkNERIMANOVAhTgawCDIZAC";
+		const decoded = decodeCompactToken(v1Token);
+		expect(decoded).not.toBeNull();
+		expect(decoded?.get("location")).toBe(
+			"baki/genclik,baki/nerimanov,baki/28-may,baki/neriman-nerimanov",
+		);
+		expect(decoded?.get("threshold")).toBe("1");
+		expect(decoded?.get("maxPrice")).toBe("300000");
+		expect(decoded?.get("minArea")).toBe("50");
+		expect(decoded?.get("maxArea")).toBe("100");
+		expect(decoded?.get("minRooms")).toBe("2");
+		expect(decoded?.get("notLastFloor")).toBe("true");
+	});
+
+	test("LZ77 fallback compresses repeated substrings across unknown and mixed locations", () => {
+		const locs = [
+			"baki/nerimanov",
+			"baki/unknown-nerimanov-north",
+			"baki/unknown-nerimanov-south",
+			"baki/unknown-nerimanov-north-metrosu",
+			"Nərimanov",
+		];
+		const joined = locs.join(",");
+		const token = encodeFilterParams(new URLSearchParams({ location: joined }));
+		const decoded = decodeCompactToken(token);
+		expect(decoded?.get("location")).toBe(joined);
+		// Uncompressed slug bodies alone would be ~85+ chars; dict + LZ77 should stay well under 65
+		expect(token.length).toBeLessThan(65);
+	});
+
+	test("KNOWN_LOCATIONS dictionary has no duplicate slugs", () => {
+		expect(new Set(KNOWN_LOCATIONS).size).toBe(KNOWN_LOCATIONS.length);
 	});
 });

@@ -1,9 +1,15 @@
+import { KNOWN_LOCATIONS, LOCATION_TO_ID } from "./location-dict";
+
 export const COMPACT_PARAM = "f";
 
-const CODEC_VERSION = 1;
+const CODEC_VERSION_V1 = 1;
+const CODEC_VERSION_V2 = 2;
 const MAX_MULTI_LOCATIONS = 256;
 const MAX_TEXT_BYTES = 1024;
 const MAX_RAW_NUMERIC_BYTES = 64;
+const LZ_MAX_DIST = 256;
+const LZ_MIN_MATCH = 3;
+const LZ_MAX_MATCH = 18;
 
 const SORT_VALUES = [
 	"disc",
@@ -155,6 +161,64 @@ class BitReader {
 	}
 }
 
+type LzToken =
+	| { type: "lit"; idx: number }
+	| { type: "ref"; dist: number; len: number };
+
+function compressSlugLz(
+	bodyIndices: number[],
+	history: number[],
+): { tokens: LzToken[]; totalBits: number } {
+	const tokens: LzToken[] = [];
+	const work = history.slice();
+	let totalBits = 0;
+	let i = 0;
+
+	while (i < bodyIndices.length) {
+		const maxLen = Math.min(LZ_MAX_MATCH, bodyIndices.length - i);
+		let bestLen = 0;
+		let bestDist = 0;
+
+		if (maxLen >= LZ_MIN_MATCH && work.length > 0) {
+			const minPos = Math.max(0, work.length - LZ_MAX_DIST);
+			for (let pos = work.length - 1; pos >= minPos; pos--) {
+				let matchLen = 0;
+				while (matchLen < maxLen) {
+					const srcIdx = pos + matchLen;
+					const srcVal =
+						srcIdx < work.length
+							? work[srcIdx]
+							: bodyIndices[i + (srcIdx - work.length)];
+					if (srcVal !== bodyIndices[i + matchLen]) break;
+					matchLen++;
+				}
+				if (matchLen >= LZ_MIN_MATCH && matchLen > bestLen) {
+					bestLen = matchLen;
+					bestDist = work.length - pos;
+					if (bestLen === maxLen) break;
+				}
+			}
+		}
+
+		if (bestLen >= LZ_MIN_MATCH) {
+			tokens.push({ type: "ref", dist: bestDist, len: bestLen });
+			totalBits += 13; // 1 flag + 8 dist + 4 len
+			for (let k = 0; k < bestLen; k++) {
+				work.push(bodyIndices[i + k] ?? 0);
+			}
+			i += bestLen;
+		} else {
+			const idx = bodyIndices[i] ?? 0;
+			tokens.push({ type: "lit", idx });
+			totalBits += 7; // 1 flag + 6 char
+			work.push(idx);
+			i++;
+		}
+	}
+
+	return { tokens, totalBits };
+}
+
 function toBase64Url(bytes: Uint8Array): string {
 	let bin = "";
 	for (let i = 0; i < bytes.length; i++) {
@@ -220,7 +284,7 @@ function isNonNegativeNumericString(raw: string): boolean {
 }
 
 /**
- * Encodes search filter parameters into a compact URL-safe Base64url token.
+ * Encodes search filter parameters into a compact URL-safe Base64url token (v2).
  * Returns `""` when all filter parameters are at their default values.
  */
 export function encodeFilterParams(params: URLSearchParams): string {
@@ -297,7 +361,7 @@ export function encodeFilterParams(params: URLSearchParams): string {
 	if (sectionMask === 0) return "";
 
 	const writer = new BitWriter();
-	writer.writeBits(CODEC_VERSION, 3);
+	writer.writeBits(CODEC_VERSION_V2, 3);
 	writer.writeBits(sectionMask, 6);
 
 	if (hasLocations) {
@@ -308,15 +372,53 @@ export function encodeFilterParams(params: URLSearchParams): string {
 			writer.writeVarint(locations.length - 2);
 		}
 
+		const slugHistory: number[] = [];
+
 		for (const loc of locations) {
+			const dictId = LOCATION_TO_ID.get(loc);
+			if (dictId !== undefined) {
+				writer.writeBits(0, 1);
+				writer.writeVarint(dictId);
+				const split = trySplitSlug(loc);
+				if (split) {
+					for (const idx of split.bodyIndices) {
+						slugHistory.push(idx);
+					}
+				}
+				continue;
+			}
+
+			writer.writeBits(1, 1);
 			const slug = trySplitSlug(loc);
 			if (slug) {
 				writer.writeBits(0, 1);
 				writer.writeBits(slug.hasBakiPrefix ? 1 : 0, 1);
 				writer.writeBits(slug.hasMetroSuffix ? 1 : 0, 1);
 				writer.writeBits(slug.bodyIndices.length, 6);
+
+				const plainBits = slug.bodyIndices.length * 6;
+				const lz = compressSlugLz(slug.bodyIndices, slugHistory);
+				if (lz.totalBits < plainBits) {
+					writer.writeBits(1, 1);
+					for (const tok of lz.tokens) {
+						if (tok.type === "lit") {
+							writer.writeBits(0, 1);
+							writer.writeBits(tok.idx, 6);
+						} else {
+							writer.writeBits(1, 1);
+							writer.writeBits(tok.dist - 1, 8);
+							writer.writeBits(tok.len - LZ_MIN_MATCH, 4);
+						}
+					}
+				} else {
+					writer.writeBits(0, 1);
+					for (const idx of slug.bodyIndices) {
+						writer.writeBits(idx, 6);
+					}
+				}
+
 				for (const idx of slug.bodyIndices) {
-					writer.writeBits(idx, 6);
+					slugHistory.push(idx);
 				}
 			} else {
 				const bytes = textEncoder.encode(loc);
@@ -384,8 +486,147 @@ export function encodeFilterParams(params: URLSearchParams): string {
 	return toBase64Url(writer.finish());
 }
 
+function decodeLocationsV1(reader: BitReader, count: number): string[] | null {
+	const locations: string[] = [];
+	for (let i = 0; i < count; i++) {
+		const isRaw = reader.readBits(1);
+		if (isRaw === null) return null;
+
+		if (isRaw === 0) {
+			const hasBakiPrefix = reader.readBits(1);
+			const hasMetroSuffix = reader.readBits(1);
+			const len = reader.readBits(6);
+			if (hasBakiPrefix === null || hasMetroSuffix === null || len === null) {
+				return null;
+			}
+			let body = "";
+			for (let j = 0; j < len; j++) {
+				const idx = reader.readBits(6);
+				if (idx === null || idx >= SLUG_ALPHABET.length) return null;
+				body += SLUG_ALPHABET[idx] ?? "";
+			}
+			locations.push(
+				`${hasBakiPrefix ? "baki/" : ""}${body}${hasMetroSuffix ? "-metrosu" : ""}`,
+			);
+		} else {
+			const byteLen = reader.readVarint();
+			if (byteLen === null || byteLen === 0 || byteLen > MAX_TEXT_BYTES) {
+				return null;
+			}
+			const buf = reader.readBytes(byteLen);
+			if (!buf) return null;
+			try {
+				locations.push(textDecoder.decode(buf));
+			} catch {
+				return null;
+			}
+		}
+	}
+	return locations;
+}
+
+function decodeLocationsV2(reader: BitReader, count: number): string[] | null {
+	const locations: string[] = [];
+	const slugHistory: number[] = [];
+
+	for (let i = 0; i < count; i++) {
+		const isFallback = reader.readBits(1);
+		if (isFallback === null) return null;
+
+		if (isFallback === 0) {
+			const dictId = reader.readVarint();
+			if (dictId === null || dictId >= KNOWN_LOCATIONS.length) return null;
+			const loc = KNOWN_LOCATIONS[dictId];
+			if (loc === undefined) return null;
+			locations.push(loc);
+			const split = trySplitSlug(loc);
+			if (split) {
+				for (const idx of split.bodyIndices) {
+					slugHistory.push(idx);
+				}
+			}
+			continue;
+		}
+
+		const isRaw = reader.readBits(1);
+		if (isRaw === null) return null;
+
+		if (isRaw === 0) {
+			const hasBakiPrefix = reader.readBits(1);
+			const hasMetroSuffix = reader.readBits(1);
+			const len = reader.readBits(6);
+			const isLz = reader.readBits(1);
+			if (
+				hasBakiPrefix === null ||
+				hasMetroSuffix === null ||
+				len === null ||
+				isLz === null
+			) {
+				return null;
+			}
+
+			let body = "";
+			if (isLz === 0) {
+				for (let j = 0; j < len; j++) {
+					const idx = reader.readBits(6);
+					if (idx === null || idx >= SLUG_ALPHABET.length) return null;
+					body += SLUG_ALPHABET[idx] ?? "";
+					slugHistory.push(idx);
+				}
+			} else {
+				let decoded = 0;
+				while (decoded < len) {
+					const isRef = reader.readBits(1);
+					if (isRef === null) return null;
+					if (isRef === 0) {
+						const idx = reader.readBits(6);
+						if (idx === null || idx >= SLUG_ALPHABET.length) return null;
+						body += SLUG_ALPHABET[idx] ?? "";
+						slugHistory.push(idx);
+						decoded++;
+					} else {
+						const distMinus1 = reader.readBits(8);
+						const lenMinus3 = reader.readBits(4);
+						if (distMinus1 === null || lenMinus3 === null) return null;
+						const dist = distMinus1 + 1;
+						const matchLen = lenMinus3 + LZ_MIN_MATCH;
+						if (dist > slugHistory.length || decoded + matchLen > len) {
+							return null;
+						}
+						for (let k = 0; k < matchLen; k++) {
+							const idx = slugHistory[slugHistory.length - dist];
+							if (idx === undefined || idx >= SLUG_ALPHABET.length) return null;
+							body += SLUG_ALPHABET[idx] ?? "";
+							slugHistory.push(idx);
+						}
+						decoded += matchLen;
+					}
+				}
+			}
+
+			locations.push(
+				`${hasBakiPrefix ? "baki/" : ""}${body}${hasMetroSuffix ? "-metrosu" : ""}`,
+			);
+		} else {
+			const byteLen = reader.readVarint();
+			if (byteLen === null || byteLen === 0 || byteLen > MAX_TEXT_BYTES) {
+				return null;
+			}
+			const buf = reader.readBytes(byteLen);
+			if (!buf) return null;
+			try {
+				locations.push(textDecoder.decode(buf));
+			} catch {
+				return null;
+			}
+		}
+	}
+
+	return locations;
+}
+
 /**
- * Decodes a compact Base64url token back into canonical `URLSearchParams`,
+ * Decodes a compact Base64url token (v1 or v2) back into canonical `URLSearchParams`,
  * or returns `null` if the token is malformed or unsupported.
  */
 export function decodeCompactToken(token: string): URLSearchParams | null {
@@ -394,7 +635,7 @@ export function decodeCompactToken(token: string): URLSearchParams | null {
 
 	const reader = new BitReader(bytes);
 	const version = reader.readBits(3);
-	if (version !== CODEC_VERSION) return null;
+	if (version !== CODEC_VERSION_V1 && version !== CODEC_VERSION_V2) return null;
 
 	const sectionMask = reader.readBits(6);
 	if (sectionMask === null || sectionMask === 0) return null;
@@ -406,7 +647,7 @@ export function decodeCompactToken(token: string): URLSearchParams | null {
 	const hasNumerics = (sectionMask & 0x02) !== 0;
 	const hasDesc = (sectionMask & 0x01) !== 0;
 
-	const locations: string[] = [];
+	let locations: string[] = [];
 	if (hasLocations) {
 		const isMulti = reader.readBits(1);
 		if (isMulti === null) return null;
@@ -418,40 +659,12 @@ export function decodeCompactToken(token: string): URLSearchParams | null {
 		}
 		if (count > MAX_MULTI_LOCATIONS) return null;
 
-		for (let i = 0; i < count; i++) {
-			const isRaw = reader.readBits(1);
-			if (isRaw === null) return null;
-
-			if (isRaw === 0) {
-				const hasBakiPrefix = reader.readBits(1);
-				const hasMetroSuffix = reader.readBits(1);
-				const len = reader.readBits(6);
-				if (hasBakiPrefix === null || hasMetroSuffix === null || len === null) {
-					return null;
-				}
-				let body = "";
-				for (let j = 0; j < len; j++) {
-					const idx = reader.readBits(6);
-					if (idx === null || idx >= SLUG_ALPHABET.length) return null;
-					body += SLUG_ALPHABET[idx] ?? "";
-				}
-				locations.push(
-					`${hasBakiPrefix ? "baki/" : ""}${body}${hasMetroSuffix ? "-metrosu" : ""}`,
-				);
-			} else {
-				const byteLen = reader.readVarint();
-				if (byteLen === null || byteLen === 0 || byteLen > MAX_TEXT_BYTES) {
-					return null;
-				}
-				const buf = reader.readBytes(byteLen);
-				if (!buf) return null;
-				try {
-					locations.push(textDecoder.decode(buf));
-				} catch {
-					return null;
-				}
-			}
-		}
+		const decoded =
+			version === CODEC_VERSION_V1
+				? decodeLocationsV1(reader, count)
+				: decodeLocationsV2(reader, count);
+		if (!decoded) return null;
+		locations = decoded;
 	}
 
 	let threshold = 10;
